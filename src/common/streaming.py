@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import logging
+import re
 from typing import Callable, Iterable, List
 
 from ib_insync import Future
 
 from src.common.models import ContractSpec
+from src.common.settings import LOCAL_TZ
 
 log = logging.getLogger(__name__)
 
@@ -31,10 +33,12 @@ def resolve_future_fallback(ib, contract: Future):
 
 
 def resolve_future_chain(ib, contract: Future, months: int) -> List[Future]:
-    """Same lookup-without-a-fixed-expiry technique as resolve_future_fallback,
-    but returns the nearest `months` currently-listed contracts instead of
-    just the single nearest one -- used to subscribe to a whole near-dated
-    chain (e.g. corn's next 6 listed months) rather than guessing one."""
+    """Return the nearest N non-expired futures contracts listed by IBKR."""
+    from datetime import date, datetime
+
+    if months <= 0:
+        raise ValueError("months must be greater than zero")
+
     lookup = Future(
         symbol=contract.symbol,
         exchange=contract.exchange,
@@ -42,13 +46,65 @@ def resolve_future_chain(ib, contract: Future, months: int) -> List[Future]:
         multiplier=contract.multiplier,
         tradingClass=contract.tradingClass,
     )
+
     details = ib.reqContractDetails(lookup)
     if not details:
         return []
 
-    contracts = [d.contract for d in details if getattr(d.contract, 'lastTradeDateOrContractMonth', None)]
-    contracts.sort(key=lambda c: c.lastTradeDateOrContractMonth)
-    return contracts[:months]
+    today = datetime.now(LOCAL_TZ).date()
+    candidates = []
+
+    for detail in details:
+        item = detail.contract
+        expiry = getattr(item, "lastTradeDateOrContractMonth", "")
+
+        if not expiry:
+            continue
+
+        try:
+            real_expiry = getattr(detail, "realExpirationDate", None)
+
+            if real_expiry and re.fullmatch(r"\d{8}", str(real_expiry)):
+                expiry_date = datetime.strptime(
+                    str(real_expiry), "%Y%m%d"
+                ).date()
+                if expiry_date < today:
+                    continue
+                sort_date = expiry_date
+
+            elif re.fullmatch(r"\d{8}", expiry):
+                expiry_date = datetime.strptime(expiry, "%Y%m%d").date()
+                if expiry_date < today:
+                    continue
+                sort_date = expiry_date
+
+            elif re.fullmatch(r"\d{6}", expiry):
+                year, month = int(expiry[:4]), int(expiry[4:])
+                if not 1 <= month <= 12:
+                    continue
+
+                # Month-only expiry cannot establish the exact last trading day.
+                # Exclude previous months; retain the current month if IBKR
+                # does not provide a more precise realExpirationDate.
+                if expiry < today.strftime("%Y%m"):
+                    continue
+
+                sort_date = date(year, month, 1)
+
+            else:
+                log.warning("Ignoring unsupported futures expiry: %s", expiry)
+                continue
+
+        except ValueError:
+            log.warning("Ignoring invalid futures expiry: %s", expiry)
+            continue
+
+        candidates.append((sort_date, item))
+
+    candidates.sort(key=lambda entry: entry[0])
+
+    return [item for _, item in candidates[:months]]
+
 
 
 def qualify_contracts(ib, specs: Iterable[ContractSpec], request_delay_seconds: float) -> List[ContractSpec]:

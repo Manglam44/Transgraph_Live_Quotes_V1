@@ -6,7 +6,10 @@ import os
 from ib_insync import Forex, Future, FuturesOption
 
 from src.common.models import ContractSpec
-from src.common.settings import DEFAULT_COMMODITY_EXPIRY_MONTH
+from src.common.settings import (
+    COMMODITY_FUTURES_NEAREST_MONTHS,
+    DEFAULT_COMMODITY_EXPIRY_MONTH,
+)
 
 _PAIRS_FILE = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'data', 'currency_pairs.json')
 _FUTURES_FILE = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'data', 'currency_futures_map.json')
@@ -67,6 +70,8 @@ def load_currency_futures(expiry_month: str = DEFAULT_COMMODITY_EXPIRY_MONTH) ->
                     'exchange': exchange,
                     'instrument_type': 'future',
                     'expiry': expiry_month,
+                    'expand_to_chain': True,
+                    'chain_months': COMMODITY_FUTURES_NEAREST_MONTHS,
                 },
             )
         )
